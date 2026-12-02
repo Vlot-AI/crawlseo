@@ -16,7 +16,7 @@ if (!isBuild && (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SEC
   throw new Error("Missing Google OAuth credentials");
 }
 
-export const { handlers, auth, signIn, signOut } = NextAuth({
+const nextAuth = NextAuth({
   adapter: PrismaAdapter(db),
   providers: [
     Google({
@@ -71,3 +71,17 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   },
   secret: process.env.NEXTAUTH_SECRET,
 });
+
+export const { handlers, signIn, signOut } = nextAuth;
+
+/**
+ * The signed-in session, or null. A session without a user id counts as
+ * signed out: when Auth.js is misconfigured (an untrusted host, a bad secret)
+ * auth() returns an error object instead of null, and queries that filter on
+ * `userId: session.user?.id` would then filter on undefined, which Prisma
+ * ignores, and read every user's data.
+ */
+export async function auth() {
+  const session = await nextAuth.auth();
+  return session?.user?.id ? session : null;
+}

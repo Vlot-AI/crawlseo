@@ -226,6 +226,7 @@ export async function vlotApi(db: Db, req: Request): Promise<Response> {
   } catch (e) {
     if (e instanceof ApiError) return json({ fout: e.message }, e.status);
     if (e instanceof Error && /moet|mag niet/.test(e.message)) return json({ fout: e.message }, 400);
+    if (e instanceof Error && e.message.startsWith("Er loopt al een crawlaanvraag")) return json({ fout: e.message }, 409);
     console.error("[vlot] api:", e);
     return json({ fout: "Interne fout" }, 500);
   }

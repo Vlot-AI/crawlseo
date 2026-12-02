@@ -30,7 +30,9 @@ Alles staat in `extensions/vlot/` (het uitbreidingspunt dat upstream voor forks 
   élke crawl in CrawlSEO (planner, crawlknop in de app, `/api/vlot`). Reserveren is één
   `INSERT ... ON CONFLICT DO UPDATE ... WHERE gebruikt < limiet`: gelijktijdige aanvragen kunnen
   samen niet boven de limiet komen (getest op Postgres, `budget.pg.test.ts`). Een geweigerde of
-  dubbele aanvraag kost niets; een mislukte crawl telt wel.
+  dubbele aanvraag kost niets; een mislukte crawl telt wel. Aanvragen van één klant gaan na elkaar
+  (een kort slot in `SchedulerState`), zodat een dubbelklik geen budget van een andere website
+  van de klant vasthoudt.
 - **Instellingen** (`VlotStandaard`, `VlotKlant`): Search Console-interval, crawls aan/uit, interval,
   pagina's per crawl, crawls per maand. Per keer uit de database gelezen: geen herstart nodig.
 
@@ -60,9 +62,18 @@ andere interne planner die een crawl kan starten zonder het beleid.
 Hosting: crawls zijn lange jobs en hebben de worker nodig (Docker, bijvoorbeeld op de VPS), niet
 alleen Vercel.
 
+## Login van het CrawlSEO-dashboard
+
+Upstream liet bij een verkeerd ingestelde login (Auth.js geeft dan een foutobject in plaats van
+null, bijvoorbeeld zonder `AUTH_TRUST_HOST` achter een proxy) iedereen binnen en las het dashboard
+de sites van álle gebruikers. In deze fork telt een sessie zonder gebruiker als niet ingelogd
+(`lib/auth.ts`). Melden bij upstream is aan te raden.
+
 ## Testen
 
 ```bash
 npx vitest run extensions/vlot
 TEST_DATABASE_URL=postgresql://…/crawlseo_test npx vitest run extensions/vlot/budget.pg.test.ts
+# end-to-end over HTTP (lege testdatabase; app met WORKER_MODE=worker)
+VLOT_ADMIN_TOKEN=… E2E_DATABASE=crawlseo_vlot_e2e node extensions/vlot/e2e.mjs
 ```
