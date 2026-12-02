@@ -142,12 +142,17 @@ async function ontkoppelGoogle(db: Db, websiteId: string) {
 async function techniek(db: Db, websiteId: string) {
   const { site } = await website(db, websiteId);
   const leesSite = { id: site.id, domain: site.domain, gscProperty: site.gscProperty };
-  const [crawls, kansen] = await Promise.all([read.crawls(leesSite, new URLSearchParams({ limit: "10" })), read.opportunities(leesSite)]);
+  // Pagina's van de laatste 28 dagen (zelfde leesfunctie als /api/v1/sites/{id}/pages): voor "veel vertoningen, weinig klikken".
+  const [crawls, kansen, paginas] = await Promise.all([
+    read.crawls(leesSite, new URLSearchParams({ limit: "10" })),
+    read.opportunities(leesSite),
+    read.pages(leesSite, new URLSearchParams({ days: "28", limit: "200" })),
+  ]);
   const problemen = await read.crawlIssues(leesSite, "latest", new URLSearchParams({ limit: "200" })).catch((e) => {
     if (e instanceof ApiError && e.status === 404) return null;
     throw e;
   });
-  return { crawls, problemen, kansen };
+  return { crawls, problemen, kansen, paginas };
 }
 
 async function crawl(db: Db, websiteId: string) {
