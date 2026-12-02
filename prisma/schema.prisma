@@ -138,6 +138,8 @@ model Site {
   bingDaily     BingDaily[]
   bingWeekly    BingSearchWeekly[]
   jobs          Job[]
+  vlotWebsite     VlotWebsite?     // fork: extensions/vlot
+  vlotZoekPaginas VlotZoekPagina[] // fork: extensions/vlot
 
   @@unique([userId, domain])
 }
@@ -522,4 +524,79 @@ model WorkerHeartbeat {
 model SchedulerState {
   key String   @id
   at  DateTime
+}
+
+// ============ VLOT (fork: extensions/vlot) ============
+// Vlot Beheer koppelt elke klantwebsite aan één eigen CrawlSEO-gebruiker en
+// -site. Klanten, instellingen en het crawlbudget staan hier; de rest van de
+// app kent ze niet. Zo min mogelijk aan upstream-modellen, zodat upstream-
+// wijzigingen schoon blijven mergen; alleen Site kreeg twee regels erbij, zodat
+// het verwijderen van een account ook deze gegevens verwijdert.
+
+/// Een website in Vlot Beheer (id = de reponaam) en de klant waar hij bij hoort.
+model VlotWebsite {
+  id              String    @id
+  klantId         String
+  siteId          String    @unique
+  userId          String    @unique
+  naam            String?
+  gscLaatstGelukt DateTime? // laatste geslaagde Search Console-sync
+  gscLaatsteFout  DateTime?
+  gscFoutCode     String?   // REAUTH_REQUIRED, NOT_CONNECTED, ...
+  gscFout         String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  site            Site      @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([klantId])
+}
+
+/// Instellingen per klant; null = de standaard (VlotStandaard).
+model VlotKlant {
+  id              String   @id
+  gscSyncUren     Int?
+  crawlAan        Boolean?
+  crawlDagen      Int?
+  paginasPerCrawl Int?
+  crawlsPerMaand  Int?
+  updatedAt       DateTime @updatedAt
+}
+
+/// De standaardinstellingen voor nieuwe klanten (één rij, id "standaard").
+model VlotStandaard {
+  id              String   @id @default("standaard")
+  gscSyncUren     Int      @default(24)
+  crawlAan        Boolean  @default(true)
+  crawlDagen      Int      @default(7)
+  paginasPerCrawl Int      @default(200)
+  crawlsPerMaand  Int      @default(8)
+  updatedAt       DateTime @updatedAt
+}
+
+/// Crawls per klant per kalendermaand (UTC), voor alle websites van die klant samen.
+model VlotCrawlVerbruik {
+  klantId  String
+  maand    String // "2026-12"
+  gebruikt Int    @default(0)
+
+  @@id([klantId, maand])
+}
+
+/// Zoekopdracht x pagina over de laatste periode, voor "welke pagina's kregen vertoningen".
+model VlotZoekPagina {
+  id          String   @id @default(cuid())
+  siteId      String
+  query       String
+  page        String
+  clicks      Int
+  impressions Int
+  ctr         Float
+  position    Float
+  startDate   String
+  endDate     String
+
+  site        Site     @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, query])
 }

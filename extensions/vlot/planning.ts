@@ -1,0 +1,66 @@
+import type { PrismaClient } from "@prisma/client";
+import { CRAWL_JOB, GSC_SYNC_JOB } from "@/lib/jobs/handlers";
+import { DAY, scheduleConfig } from "@/lib/jobs/config";
+
+const HOUR = 60 * 60_000;
+import { type CustomSchedule, type DueRule, type SchedulerTask, slackMs } from "@/lib/jobs/scheduler";
+import { vraagCrawl } from "./beleid";
+import { instellingenVan } from "./instellingen";
+
+/*
+ * Wanneer CrawlSEO iets doet voor websites van Vlot:
+ * - Search Console-sync: om de zoveel uur als de klant heeft ingesteld (gscSyncUren).
+ * - Crawls: de ingebouwde crawlplanning slaat Vlot-sites over (die zou het
+ *   paginalimiet van de klant niet kennen). Een eigen planningstaak vraagt ze
+ *   aan met het aantal pagina's van de klant, via het crawlbeleid.
+ * Andere sites houden de gewone planning (SCHEDULE_*).
+ *
+ * Alle procesen (app, worker, Vercel-cron) delen één planningsronde per 10
+ * minuten (takePass in lib/jobs/scheduler.ts), en per site en jobtype kan er
+ * maar één job wachtend of lopend zijn (Job.activeKey): één geplande meting
+ * wordt één keer uitgevoerd.
+ */
+
+type Db = PrismaClient;
+
+function opTijd(intervalMs: number, laatst: Date | null, nu: Date): boolean {
+  if (intervalMs <= 0) return false;
+  if (!laatst) return true;
+  return nu.getTime() - laatst.getTime() >= intervalMs - slackMs(intervalMs);
+}
+
+export function gscPlanning(db: Db): CustomSchedule {
+  const isDue: DueRule = async (site, { now, lastQueuedAt }) => {
+    if (!site.gscProperty) return false;
+    const website = await db.vlotWebsite.findUnique({ where: { siteId: site.id }, select: { klantId: true } });
+    if (!website) return opTijd(scheduleConfig().gscSyncMs, lastQueuedAt, now);
+    const { geldend } = await instellingenVan(db, website.klantId);
+    return opTijd(geldend.gscSyncUren * HOUR, lastQueuedAt, now);
+  };
+  return { type: GSC_SYNC_JOB, isDue };
+}
+
+/** De ingebouwde crawlplanning, maar nooit voor Vlot-sites. */
+export function crawlPlanning(db: Db): CustomSchedule {
+  const isDue: DueRule = async (site, { now, lastQueuedAt }) => {
+    if (await db.vlotWebsite.findUnique({ where: { siteId: site.id }, select: { id: true } })) return false;
+    return opTijd(scheduleConfig().crawlMs, lastQueuedAt, now);
+  };
+  return { type: CRAWL_JOB, isDue };
+}
+
+/** Geplande crawls van Vlot-websites, met de instellingen van hun klant. */
+export function vlotCrawlTaak(db: Db): SchedulerTask {
+  return async (_db, { now }) => {
+    if (!scheduleConfig().enabled) return;
+    const websites = await db.vlotWebsite.findMany({ select: { siteId: true, userId: true, klantId: true } });
+    for (const w of websites) {
+      const { geldend } = await instellingenVan(db, w.klantId);
+      if (!geldend.crawlAan || geldend.crawlDagen <= 0) continue;
+      const laatste = await db.job.findFirst({ where: { siteId: w.siteId, type: CRAWL_JOB }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
+      if (!opTijd(geldend.crawlDagen * DAY, laatste?.createdAt ?? null, now)) continue;
+      const r = await vraagCrawl(db, { id: w.siteId, userId: w.userId }, { maxPages: geldend.paginasPerCrawl, source: "schedule" });
+      if (r.status === "refused") console.log(`[vlot] geplande crawl voor ${w.siteId} geweigerd: ${r.reason}`);
+    }
+  };
+}
