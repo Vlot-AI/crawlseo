@@ -202,6 +202,17 @@ describe("computeHealthScore", () => {
     expect(computeHealthScore(many, 10)).toBe(0);
   });
 
+  it("spreads deductions over large sites (per 10 pages)", () => {
+    // 200 pages, 20 duplicate-title warnings + 200 info items: 60 + 200 = 260 weight, x 10/200 = 13
+    const issues = [...Array.from({ length: 20 }, () => issue("WARNING")), ...Array.from({ length: 200 }, () => issue("INFO"))];
+    expect(computeHealthScore(issues, 200)).toBe(87);
+  });
+
+  it("still floors at 0 when every page of a large site is broken", () => {
+    const issues = Array.from({ length: 300 }, () => issue("CRITICAL"));
+    expect(computeHealthScore(issues, 200)).toBe(0);
+  });
+
   it("handles mixed severities", () => {
     const issues = [issue("CRITICAL"), issue("WARNING"), issue("INFO")];
     // 100 - 8 - 3 - 1 = 88

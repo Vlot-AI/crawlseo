@@ -963,15 +963,24 @@ export function issuesFromPage(page: PageSnapshot, _seedOrigin: string): IssueIn
   return issues;
 }
 
+/**
+ * Health score 0-100. Each issue weighs 8 (critical), 3 (warning) or 1 (info), counted per
+ * 10 pages: a site of up to 10 pages loses exactly those points per issue; on a bigger site the
+ * same weight is spread over its size. Without this, every large site ended at 0 (e.g. 200 pages
+ * with 20 duplicate titles and some info items), whatever its real state.
+ */
+export const HEALTH_SCORE_PAGES_PER_UNIT = 10;
+
 export function computeHealthScore(issues: IssueInput[], pagesFound: number): number {
   if (pagesFound === 0) return 0;
-  let score = 100;
+  let weight = 0;
   for (const issue of issues) {
-    if (issue.severity === "CRITICAL") score -= 8;
-    else if (issue.severity === "WARNING") score -= 3;
-    else score -= 1;
+    if (issue.severity === "CRITICAL") weight += 8;
+    else if (issue.severity === "WARNING") weight += 3;
+    else weight += 1;
   }
-  return Math.max(0, Math.min(100, Math.round(score)));
+  const scale = Math.min(1, HEALTH_SCORE_PAGES_PER_UNIT / pagesFound);
+  return Math.max(0, Math.min(100, Math.round(100 - weight * scale)));
 }
 
 /* ------------------------------------------------------------------ */
