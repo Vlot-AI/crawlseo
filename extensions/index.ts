@@ -16,11 +16,15 @@
  * all routes, server actions and the job loop of that process.
  */
 
+import { db } from "@/lib/db";
+import { registerVlot } from "./vlot";
+
 const holder = globalThis as unknown as { crawlseoExtensionsRegistered?: boolean };
 
 /** Registers this deployment's extensions. Safe to call more than once. */
 export function registerExtensions(): void {
   if (holder.crawlseoExtensionsRegistered) return;
   holder.crawlseoExtensionsRegistered = true;
-  // Nothing to register in the open-source app.
+  // Vlot Beheer: crawlbudget per klant, eigen planning en de Search Console-sync (extensions/vlot).
+  registerVlot(db);
 }

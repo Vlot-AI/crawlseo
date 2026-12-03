@@ -46,3 +46,17 @@ describe("events.signIn", () => {
     expect(storeSignInTokens).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("auth() fails closed", () => {
+  it("treats a session without a user id as signed out", async () => {
+    vi.resetModules();
+    vi.doMock("next-auth", () => ({
+      default: () => ({ handlers: {}, signIn: vi.fn(), signOut: vi.fn(), auth: async () => ({ message: "There was a problem with the server configuration." }) }),
+    }));
+    process.env.GOOGLE_CLIENT_ID ||= "x";
+    process.env.GOOGLE_CLIENT_SECRET ||= "x";
+    const { auth } = await import("./auth");
+    expect(await auth()).toBeNull();
+    vi.doUnmock("next-auth");
+  });
+});

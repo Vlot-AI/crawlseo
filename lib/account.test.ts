@@ -248,7 +248,9 @@ describe("schema", () => {
           reaches(f.type, seen)
       );
     };
-    const orphans = models.map((m) => m.name).filter((n) => !["VerificationToken", "WorkerHeartbeat", "SchedulerState"].includes(n) && !reaches(n));
+    // Fork (extensions/vlot): instellingen en tellers per klant van Vlot Beheer, zonder gebruikersgegevens.
+    const vlot = ["VlotKlant", "VlotStandaard", "VlotCrawlVerbruik"];
+    const orphans = models.map((m) => m.name).filter((n) => !["VerificationToken", "WorkerHeartbeat", "SchedulerState", ...vlot].includes(n) && !reaches(n));
     expect(orphans).toEqual([]);
   });
 });
