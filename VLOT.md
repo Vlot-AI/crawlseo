@@ -57,6 +57,7 @@ andere interne planner die een crawl kan starten zonder het beleid.
 | Variabele | |
 | --- | --- |
 | `VLOT_ADMIN_TOKEN` | minstens 32 tekens; zelfde waarde als `CRAWLSEO_ADMIN_TOKEN` in Vlot Beheer. Zonder: `/api/vlot` bestaat niet |
+| `VLOT_CRAWL_UREN` | uren (Europe/Amsterdam) waarin geplande crawls starten, standaard `1-6`; `0-24` = altijd. Handmatige crawls altijd |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | dezelfde OAuth-client als Vlot Beheer (Search Console API aan) |
 
 Hosting: crawls zijn lange jobs en hebben de worker nodig (Docker, bijvoorbeeld op de VPS), niet

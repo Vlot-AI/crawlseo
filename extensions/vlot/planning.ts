@@ -49,10 +49,21 @@ export function crawlPlanning(db: Db): CustomSchedule {
   return { type: CRAWL_JOB, isDue };
 }
 
-/** Geplande crawls van Vlot-websites, met de instellingen van hun klant. */
+/**
+ * Uren (Europe/Amsterdam) waarin geplande crawls mogen starten: VLOT_CRAWL_UREN="1-6" (standaard),
+ * "0-24" = altijd. De VPS heeft weinig processorkernen; overdag bouwt ook de salespipeline.
+ */
+export function binnenCrawlUren(nu: Date, instelling = process.env.VLOT_CRAWL_UREN): boolean {
+  const m = /^(\d{1,2})-(\d{1,2})$/.exec((instelling ?? "1-6").trim());
+  const [van, tot] = m ? [Number(m[1]), Number(m[2])] : [1, 6];
+  const uur = Number(new Intl.DateTimeFormat("nl-NL", { hour: "numeric", hourCycle: "h23", timeZone: "Europe/Amsterdam" }).format(nu));
+  return van <= tot ? uur >= van && uur < tot : uur >= van || uur < tot;
+}
+
+/** Geplande crawls van Vlot-websites, met de instellingen van hun klant, alleen binnen de crawluren. */
 export function vlotCrawlTaak(db: Db): SchedulerTask {
   return async (_db, { now }) => {
-    if (!scheduleConfig().enabled) return;
+    if (!scheduleConfig().enabled || !binnenCrawlUren(now)) return;
     const websites = await db.vlotWebsite.findMany({ select: { siteId: true, userId: true, klantId: true } });
     for (const w of websites) {
       const { geldend } = await instellingenVan(db, w.klantId);

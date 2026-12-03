@@ -24,6 +24,7 @@ import { reserveer } from "./budget";
 import { controleer, samenvoegen, volgendeReset, type Instellingen } from "./instellingen";
 import { periodes, verandering } from "./rapport";
 import { registerVlot } from "./index";
+import { binnenCrawlUren } from "./planning";
 
 
 const TOKEN = "t".repeat(40);
@@ -253,7 +254,19 @@ describe("crawlbudget per klant", () => {
   });
 });
 
+describe("crawluren", () => {
+  it("standaard 01:00-06:00 Nederlandse tijd, instelbaar", () => {
+    expect(binnenCrawlUren(new Date("2026-12-03T01:30:00Z"))).toBe(true); // 02:30 in Amsterdam
+    expect(binnenCrawlUren(new Date("2026-12-03T12:00:00Z"))).toBe(false);
+    expect(binnenCrawlUren(new Date("2026-12-03T12:00:00Z"), "0-24")).toBe(true);
+    expect(binnenCrawlUren(new Date("2026-12-03T22:30:00Z"), "22-4")).toBe(true); // 23:30
+  });
+});
+
 describe("planning", () => {
+  beforeAll(() => {
+    process.env.VLOT_CRAWL_UREN = "0-24";
+  });
   beforeEach(async () => {
     await db.job.deleteMany();
     await db.vlotCrawlVerbruik.deleteMany();
