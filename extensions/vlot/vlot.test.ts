@@ -18,7 +18,7 @@ import { CRAWL_JOB } from "@/lib/jobs/handlers";
 import { POST as crawlRoute } from "@/app/api/sites/[siteId]/crawl/route";
 import { runScheduler } from "@/lib/jobs/scheduler";
 import { scheduleConfig } from "@/lib/jobs/config";
-import { vlotApi } from "./api";
+import { toegestaneScopes, vlotApi } from "./api";
 import { vlotCrawlBeleid } from "./beleid";
 import { reserveer } from "./budget";
 import { controleer, samenvoegen, volgendeReset, type Instellingen } from "./instellingen";
@@ -115,11 +115,21 @@ describe("toegang", () => {
     expect(new Set(ws.map((w) => w.userId)).size).toBe(3);
     expect(new Set(ws.map((w) => w.siteId)).size).toBe(3);
   });
-  it("koppelen alleen met alleen-lezen toegang", async () => {
+  it("alleen leesrechten, of de rechten om de website toe te voegen", () => {
+    const g = "https://www.googleapis.com/auth/";
+    expect(toegestaneScopes(`${g}webmasters.readonly`)).toBe(true);
+    expect(toegestaneScopes(`openid ${g}webmasters.readonly`)).toBe(true);
+    expect(toegestaneScopes(`${g}webmasters ${g}siteverification.verify_only`)).toBe(true);
+    expect(toegestaneScopes(`${g}webmasters.readonly ${g}siteverification.verify_only`)).toBe(false);
+    expect(toegestaneScopes(`${g}webmasters ${g}drive`)).toBe(false);
+    expect(toegestaneScopes(`${g}siteverification`)).toBe(false);
+    expect(toegestaneScopes("")).toBe(false);
+  });
+  it("koppelen alleen met toegestane rechten", async () => {
     const tokens = { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000 };
     const schrijf = await api("PUT", "websites/bakker-a/google", {
       property: "sc-domain:bakkera.nl",
-      tokens: { ...tokens, scope: "https://www.googleapis.com/auth/webmasters" },
+      tokens: { ...tokens, scope: "https://www.googleapis.com/auth/webmasters https://www.googleapis.com/auth/drive" },
     });
     expect(schrijf.status).toBe(400);
     const ok = await api("PUT", "websites/bakker-a/google", {

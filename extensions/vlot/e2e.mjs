@@ -45,7 +45,7 @@ stap('klant A (bakker-a, bakker-a-shop) en klant B (schilder-b) aangemeld');
 
 // 3. Search Console koppelen: alleen-lezen
 const tokens = { accessToken: 'nep-access', refreshToken: 'nep-refresh', expiresAt: Date.now() + 3_600_000 };
-assert.equal((await api('PUT', 'websites/bakker-a/google', { property: 'sc-domain:bakkera.nl', tokens: { ...tokens, scope: 'https://www.googleapis.com/auth/webmasters' } })).status, 400);
+assert.equal((await api('PUT', 'websites/bakker-a/google', { property: 'sc-domain:bakkera.nl', tokens: { ...tokens, scope: 'https://www.googleapis.com/auth/webmasters https://www.googleapis.com/auth/drive' } })).status, 400);
 for (const [w, p] of [['bakker-a', 'sc-domain:bakkera.nl'], ['schilder-b', 'https://schilderb.nl/']]) {
   const r = await api('PUT', `websites/${w}/google`, { property: p, tokens: { ...tokens, scope: 'https://www.googleapis.com/auth/webmasters.readonly' } });
   assert.equal(r.status, 200, JSON.stringify(r.data));
@@ -53,7 +53,7 @@ for (const [w, p] of [['bakker-a', 'sc-domain:bakkera.nl'], ['schilder-b', 'http
 }
 const opgeslagen = sql(`SELECT "googleTokens"::text FROM "User" u JOIN "VlotWebsite" w ON w."userId" = u.id WHERE w.id = 'bakker-a'`);
 assert.ok(!opgeslagen.includes('nep-refresh'), 'tokens versleuteld opgeslagen');
-stap('koppelen met schrijfrechten geweigerd; alleen-lezen gekoppeld, tokens versleuteld');
+stap('koppelen met andere Google-rechten geweigerd; alleen-lezen gekoppeld, tokens versleuteld');
 
 // 4. Gesimuleerde sync (geen echte Google-data): zoekwoorden in beide periodes
 const site = (w) => sql(`SELECT "siteId" FROM "VlotWebsite" WHERE id = '${w}'`);

@@ -18,7 +18,7 @@ import { paginasVoor, rapport, status } from "./rapport";
  *
  * PUT    /api/vlot/websites/{id}                  { klantId, domein, naam }  aanmelden of bijwerken
  * GET    /api/vlot/websites/{id}                  status van de koppeling
- * PUT    /api/vlot/websites/{id}/google           { tokens, property }      Search Console koppelen (alleen-lezen)
+ * PUT    /api/vlot/websites/{id}/google           { tokens, property }      Search Console koppelen (alleen-lezen, of na automatisch toevoegen)
  * DELETE /api/vlot/websites/{id}/google           koppeling verwijderen
  * GET    /api/vlot/websites/{id}/rapport          zoekopdrachten, laatste 28 dagen tegen de 28 ervoor
  * GET    /api/vlot/websites/{id}/zoekopdracht?q=  pagina's met vertoningen voor die zoekopdracht
@@ -35,6 +35,21 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const ALLEEN_LEZEN = "https://www.googleapis.com/auth/webmasters.readonly";
 const SCHRIJVEN = "https://www.googleapis.com/auth/webmasters";
+const VERIFIEREN = "https://www.googleapis.com/auth/siteverification.verify_only";
+const OPENID = new Set(["openid", "email", "profile", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/userinfo.profile"]);
+
+/**
+ * Toegestane Google-rechten: alleen-lezen (gewone koppeling), of de rechten waarmee het portaal de
+ * website zelf aan Search Console toevoegt en verifieert (webmasters + siteverification.verify_only).
+ * Niets anders. CrawlSEO gebruikt de tokens hoe dan ook alleen om te lezen.
+ */
+export function toegestaneScopes(scope: unknown): boolean {
+  const s = String(scope ?? "").split(/\s+/).filter(Boolean);
+  const leest = s.includes(ALLEEN_LEZEN) || s.includes(SCHRIJVEN);
+  const bekend = s.every((x) => x === ALLEEN_LEZEN || x === SCHRIJVEN || x === VERIFIEREN || OPENID.has(x));
+  const verifieertAlleenMet = !s.includes(VERIFIEREN) || s.includes(SCHRIJVEN);
+  return leest && bekend && verifieertAlleenMet;
+}
 
 function geautoriseerd(req: Request): boolean {
   const token = process.env.VLOT_ADMIN_TOKEN?.trim();
@@ -95,9 +110,8 @@ async function koppelGoogle(db: Db, websiteId: string, b: Record<string, unknown
   const property = typeof b.property === "string" ? b.property.trim() : "";
   if (!/^sc-domain:[a-z0-9.-]+$/.test(property) && !/^https?:\/\/[^\s/]+\/\S*$/.test(property)) throw new ApiError(400, "Ongeldige property");
   const t = (b.tokens ?? {}) as Record<string, unknown>;
-  const scopes = String(t.scope ?? "").split(/\s+/);
   if (typeof t.refreshToken !== "string" || typeof t.accessToken !== "string") throw new ApiError(400, "Tokens ontbreken");
-  if (!scopes.includes(ALLEEN_LEZEN) || scopes.includes(SCHRIJVEN)) throw new ApiError(400, "Alleen alleen-lezen toegang tot Search Console is toegestaan");
+  if (!toegestaneScopes(t.scope)) throw new ApiError(400, "Alleen leestoegang tot Search Console (of de rechten om de website toe te voegen) is toegestaan");
   const nieuweProperty = site.gscProperty !== property;
   await db.$transaction([
     db.user.update({
@@ -108,7 +122,7 @@ async function koppelGoogle(db: Db, websiteId: string, b: Record<string, unknown
           refreshToken: t.refreshToken,
           expiresAt: typeof t.expiresAt === "number" ? t.expiresAt : Date.now(),
           tokenType: "Bearer",
-          scope: ALLEEN_LEZEN,
+          scope: String(t.scope ?? ALLEEN_LEZEN),
         }),
       },
     }),
