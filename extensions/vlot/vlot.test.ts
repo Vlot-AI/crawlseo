@@ -225,6 +225,34 @@ describe("rapport", () => {
     expect((await status(db, "bakker-a"))?.status).toBe("ok");
   });
 
+  it("met TOKEN_ENCRYPTION_KEYS: tokens als enc:v2, en een ander NEXTAUTH_SECRET breekt de koppeling niet", async () => {
+    expect((await api("PUT", "websites/sleutel-e", { klantId: "klant-e", domein: "sleutele.nl", naam: "sleutel-e" })).status).toBe(200);
+    const w = await db.vlotWebsite.findUniqueOrThrow({ where: { id: "sleutel-e" } });
+    const geheim = process.env.NEXTAUTH_SECRET;
+    process.env.TOKEN_ENCRYPTION_KEYS = `k1:${"ab".repeat(32)}`;
+    try {
+      const r = await api("PUT", "websites/sleutel-e/google", {
+        property: "sc-domain:sleutele.nl",
+        tokens: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000, scope: "https://www.googleapis.com/auth/webmasters.readonly" },
+      });
+      expect(r.status).toBe(200);
+      const opgeslagen = (await db.user.findUniqueOrThrow({ where: { id: w.userId } })).googleTokens as Record<string, string>;
+      expect(opgeslagen.refreshToken.startsWith("enc:v2:k1:")).toBe(true);
+      await db.vlotWebsite.update({ where: { id: "sleutel-e" }, data: { gscLaatstGelukt: new Date() } });
+      process.env.NEXTAUTH_SECRET = "b".repeat(32);
+      expect((await status(db, "sleutel-e"))?.status).toBe("ok");
+      // Sleutel weg uit de variabele: opnieuw toestemming, geen 500.
+      process.env.TOKEN_ENCRYPTION_KEYS = `k2:${"cd".repeat(32)}`;
+      const los = await api("GET", "websites/sleutel-e");
+      expect(los.status).toBe(200);
+      expect((await los.json()).status).toBe("opnieuw-toestemming");
+    } finally {
+      delete process.env.TOKEN_ENCRYPTION_KEYS;
+      process.env.NEXTAUTH_SECRET = geheim;
+      await db.user.delete({ where: { id: w.userId } });
+    }
+  });
+
   it("vorige periode met meer dan 1000 zoekopdrachten: een stijger is niet ten onrechte 'nieuw'", async () => {
     expect((await api("PUT", "websites/groot-c", { klantId: "klant-c", domein: "grootc.nl", naam: "groot-c" })).status).toBe(200);
     const w = await db.vlotWebsite.findUniqueOrThrow({ where: { id: "groot-c" } });

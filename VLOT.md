@@ -65,9 +65,39 @@ andere interne planner die een crawl kan starten zonder het beleid.
 | `VLOT_ADMIN_TOKEN` | minstens 32 tekens; zelfde waarde als `CRAWLSEO_ADMIN_TOKEN` in Vlot Beheer. Zonder: `/api/vlot` bestaat niet |
 | `VLOT_CRAWL_UREN` | uren (Europe/Amsterdam) waarin geplande crawls starten, standaard `1-6`; `0-24` = altijd. Handmatige crawls altijd |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | dezelfde OAuth-client als Vlot Beheer (Search Console API aan) |
+| `TOKEN_ENCRYPTION_KEYS` | optioneel: eigen sleutels voor de opgeslagen Google-tokens en API-sleutels, los van `NEXTAUTH_SECRET` (zie hieronder) |
 
 Hosting: crawls zijn lange jobs en hebben de worker nodig (Docker, bijvoorbeeld op de VPS), niet
 alleen Vercel.
+
+## Sleutel voor de Google-tokens
+
+Zonder `TOKEN_ENCRYPTION_KEYS` versleutelt CrawlSEO de Google-tokens (en API-sleutels en
+webhookinstellingen) zoals upstream: met een sleutel afgeleid van `NEXTAUTH_SECRET`, opgeslagen als
+`enc:v1:...`. Wie dat geheim wisselt, maakt alle Search Console-koppelingen onbruikbaar.
+
+Met `TOKEN_ENCRYPTION_KEYS=<kid>:<sleutel>,<kid>:<sleutel>` (`lib/encryption.ts`):
+
+- elke sleutel is 32 willekeurige bytes, als 64 hex-tekens of base64 (`openssl rand -hex 32`); de
+  `kid` is een korte naam (letters, cijfers, `-`, `_`, hoogstens 32 tekens), bijvoorbeeld `2026-12`;
+- nieuwe waarden worden versleuteld met de laatste sleutel in de lijst, als `enc:v2:<kid>:...`;
+- lezen kan met elke sleutel in de lijst, en `enc:v1:` blijft leesbaar zolang `NEXTAUTH_SECRET`
+  gelijk blijft;
+- een onbekende `kid` of een verkeerde sleutel geeft "opnieuw toestemming" (geen 500), net als een
+  ander `NEXTAUTH_SECRET` nu.
+
+Overstappen of roteren (stappen voor de beheerder, niet automatisch):
+
+1. Nieuwe sleutel achteraan toevoegen aan `TOKEN_ENCRYPTION_KEYS` en de app (en worker) herstarten.
+   Vanaf dan wordt alles met die sleutel geschreven; een tokenvernieuwing zet een website vanzelf om.
+2. De rest in een keer omzetten: `npx tsx scripts/encrypt-google-tokens.ts` toont de aantallen
+   (droog), met `--apply` worden de tokens met de nieuwste sleutel opnieuw versleuteld. Nodig:
+   `DATABASE_URL`, `NEXTAUTH_SECRET` en `TOKEN_ENCRYPTION_KEYS` zoals de app ze heeft.
+3. Pas als het script geen tokens met een oudere sleutel meer telt: de oude sleutel uit de lijst
+   halen, of `NEXTAUTH_SECRET` wisselen. Let op: API-sleutels en webhookinstellingen in het
+   dashboard zet het script niet om; die gaan pas over als ze opnieuw worden opgeslagen. Sla ze dus
+   eerst opnieuw op. Anders zijn ze na deze stap onleesbaar (een webhook stopt dan zonder melding)
+   en moeten ze opnieuw worden ingevoerd.
 
 ## Login van het CrawlSEO-dashboard
 

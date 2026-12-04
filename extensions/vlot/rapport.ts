@@ -50,7 +50,7 @@ export async function status(db: Db, websiteId: string) {
     db.site.findUnique({ where: { id: w.siteId }, select: { id: true, domain: true, gscProperty: true } }),
     db.user.findUnique({ where: { id: w.userId }, select: { googleTokens: true } }),
   ]);
-  // Niet te ontsleutelen (NEXTAUTH_SECRET gewijzigd): opnieuw koppelen, net als getAccessToken (REAUTH_REQUIRED).
+  // Niet te ontsleutelen (NEXTAUTH_SECRET gewijzigd, of de sleutel staat niet meer in TOKEN_ENCRYPTION_KEYS): opnieuw koppelen, net als getAccessToken (REAUTH_REQUIRED).
   let tokens: ReturnType<typeof openGoogleTokens> = null;
   let onleesbaar = false;
   try {

@@ -1,5 +1,6 @@
+import { randomBytes } from "crypto";
 import type { PrismaClient } from "@prisma/client";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Encrypted Google tokens in User.googleTokens, on the real Prisma client
 // (PGlite): the sign-in write, the refresh write and the legacy plain-text row.
@@ -18,6 +19,7 @@ import {
   openGoogleTokens,
   sealGoogleTokens,
   storeSignInTokens,
+  usesCurrentKey,
 } from "./token-store";
 import { getAccessToken } from "./google-auth";
 
@@ -167,5 +169,56 @@ describe("getAccessToken", () => {
       },
     });
     await expect(getAccessToken("u4")).rejects.toMatchObject({ name: "ReauthRequiredError" });
+  });
+});
+
+describe("with TOKEN_ENCRYPTION_KEYS", () => {
+  const key = `k1:${randomBytes(32).toString("hex")}`;
+  afterEach(() => {
+    delete process.env.TOKEN_ENCRYPTION_KEYS;
+  });
+
+  it("seals as enc:v2:<kid>, opens it, and does not encrypt twice", () => {
+    const v1 = sealGoogleTokens({ accessToken: "ya29.v1", refreshToken: "1//v1" });
+    expect(usesCurrentKey(v1)).toBe(true);
+    process.env.TOKEN_ENCRYPTION_KEYS = key;
+    expect(usesCurrentKey(v1)).toBe(false);
+    expect(openGoogleTokens(v1)).toEqual({ accessToken: "ya29.v1", refreshToken: "1//v1" });
+
+    const sealed = sealGoogleTokens({ accessToken: "ya29.v2", refreshToken: "1//v2", scope: "openid" }) as Record<string, string>;
+    expect(sealed.accessToken.startsWith("enc:v2:k1:")).toBe(true);
+    expect(sealed.refreshToken.startsWith("enc:v2:k1:")).toBe(true);
+    expect(JSON.stringify(sealed)).not.toMatch(/ya29\.v2|1\/\/v2/);
+    expect(isSealed(sealed)).toBe(true);
+    expect(usesCurrentKey(sealed)).toBe(true);
+    expect(sealGoogleTokens(sealed as Parameters<typeof sealGoogleTokens>[0])).toEqual(sealed);
+    expect(openGoogleTokens(sealed)).toEqual({ accessToken: "ya29.v2", refreshToken: "1//v2", scope: "openid" });
+  });
+
+  it("a token refresh moves a v1 row to the current key", async () => {
+    await db.user.create({
+      data: {
+        id: "u5",
+        email: "v1@quilltab.app",
+        googleTokens: sealGoogleTokens({ accessToken: "ya29.old", refreshToken: "1//keep", expiresAt: Date.now() - 1000 }),
+      },
+    });
+    process.env.TOKEN_ENCRYPTION_KEYS = key;
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ access_token: "ya29.new", expires_in: 3600 })));
+
+    expect(await getAccessToken("u5")).toBe("ya29.new");
+    const tokens = await stored("u5");
+    expect(String(tokens.refreshToken).startsWith("enc:v2:k1:")).toBe(true);
+    expect(usesCurrentKey(tokens)).toBe(true);
+    expect(openGoogleTokens(tokens)).toMatchObject({ accessToken: "ya29.new", refreshToken: "1//keep" });
+  });
+
+  it("asks for a new sign-in when the kid is no longer configured", async () => {
+    process.env.TOKEN_ENCRYPTION_KEYS = key;
+    await db.user.create({
+      data: { id: "u6", email: "kid@quilltab.app", googleTokens: sealGoogleTokens({ accessToken: "ya29.a", refreshToken: "1//r", expiresAt: Date.now() + 3_600_000 }) },
+    });
+    process.env.TOKEN_ENCRYPTION_KEYS = `k2:${randomBytes(32).toString("hex")}`;
+    await expect(getAccessToken("u6")).rejects.toMatchObject({ name: "ReauthRequiredError" });
   });
 });

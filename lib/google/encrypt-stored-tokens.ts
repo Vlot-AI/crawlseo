@@ -1,10 +1,13 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { isSealed, openGoogleTokens, sealGoogleTokens } from "@/lib/google/token-store";
+import { currentKeyId } from "@/lib/encryption";
+import { isSealed, openGoogleTokens, sealGoogleTokens, usesCurrentKey } from "@/lib/google/token-store";
 
 /*
  * One-off migration behind scripts/encrypt-google-tokens.ts: encrypts the
  * Google tokens of rows written before they were stored encrypted, and clears
- * the plain-text copies on Google Account rows. Idempotent: encrypted rows and
+ * the plain-text copies on Google Account rows. With TOKEN_ENCRYPTION_KEYS set
+ * it also re-encrypts tokens sealed with an older key (v1 from NEXTAUTH_SECRET,
+ * or an older kid) with the newest kid. Idempotent: rows on the current key and
  * cleared Account rows are left alone. Reports counts only, never a token.
  */
 
@@ -21,6 +24,10 @@ export type EncryptReport = {
   accountsKept: number;
   /** Users whose stored tokens do not decrypt with this secret: left as they are. */
   unreadableUsers: number;
+  /** The kid tokens are encrypted with; null without TOKEN_ENCRYPTION_KEYS (v1, from NEXTAUTH_SECRET). */
+  keyId: string | null;
+  /** Users whose encrypted tokens were (or would be) re-encrypted with that kid. */
+  olderKeyUsers: number;
   applied: boolean;
 };
 
@@ -33,8 +40,10 @@ export async function encryptStoredGoogleTokens(
     select: { id: true, googleTokens: true },
   });
 
+  const keyId = currentKeyId();
   const hasRefreshToken = new Set<string>();
   let plainUsers = 0;
+  let olderKeyUsers = 0;
   let unreadableUsers = 0;
   for (const user of users) {
     let tokens;
@@ -46,8 +55,9 @@ export async function encryptStoredGoogleTokens(
       continue;
     }
     if (tokens?.refreshToken) hasRefreshToken.add(user.id);
-    if (isSealed(user.googleTokens)) continue;
-    plainUsers++;
+    if (usesCurrentKey(user.googleTokens)) continue;
+    if (isSealed(user.googleTokens)) olderKeyUsers++;
+    else plainUsers++;
     if (apply && tokens) {
       await db.user.update({ where: { id: user.id }, data: { googleTokens: sealGoogleTokens(tokens) } });
     }
@@ -72,6 +82,8 @@ export async function encryptStoredGoogleTokens(
     accountsCleared: clear.length,
     accountsKept: accounts.length - clear.length,
     unreadableUsers,
+    keyId,
+    olderKeyUsers,
     applied: apply,
   };
 }
@@ -83,6 +95,7 @@ export function reportLines(r: EncryptReport): string[] {
     r.applied ? "Applied." : "Dry run, nothing written. Run with --apply to write.",
     `Users with Google tokens: ${r.users}`,
     `  plain text, ${verb}encrypted: ${r.plainUsers}`,
+    ...(r.keyId ? [`  encrypted with an older key, ${verb}re-encrypted with key "${r.keyId}": ${r.olderKeyUsers}`] : []),
     `Google Account rows holding tokens: ${r.accountsWithTokens}`,
     `  ${verb}cleared: ${r.accountsCleared}`,
     `  kept (only copy, the user has no readable refresh token in googleTokens): ${r.accountsKept}`,

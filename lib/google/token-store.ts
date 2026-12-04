@@ -1,12 +1,13 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { decrypt, encrypt } from "@/lib/encryption";
+import { currentKeyId, decrypt, encrypt, isEncrypted, keyIdOf, V1_PREFIX } from "@/lib/encryption";
 
 /**
  * Google OAuth tokens as the app uses them. In `User.googleTokens` the access
- * and refresh tokens are stored encrypted with lib/encryption.ts, each with
- * the ENCRYPTED_PREFIX; the other fields are not secret and stay readable.
- * Rows written before encryption hold the tokens in plain text: they are still
- * read, and written back encrypted on the next token refresh or by
+ * and refresh tokens are stored encrypted with lib/encryption.ts: with the
+ * ENCRYPTED_PREFIX (key from NEXTAUTH_SECRET), or as "enc:v2:<kid>:..." when
+ * TOKEN_ENCRYPTION_KEYS is set. The other fields are not secret and stay
+ * readable. Rows written before encryption hold the tokens in plain text: they
+ * are still read, and written back encrypted on the next token refresh or by
  * scripts/encrypt-google-tokens.ts.
  */
 export interface GoogleTokens {
@@ -18,16 +19,18 @@ export interface GoogleTokens {
   scope?: string;
 }
 
-export const ENCRYPTED_PREFIX = "enc:v1:";
+export const ENCRYPTED_PREFIX = V1_PREFIX;
 
 const SECRET_FIELDS = ["accessToken", "refreshToken"] as const;
 
 function seal(value: string): string {
-  return value.startsWith(ENCRYPTED_PREFIX) ? value : ENCRYPTED_PREFIX + encrypt(value);
+  if (isEncrypted(value)) return value;
+  const sealed = encrypt(value);
+  return isEncrypted(sealed) ? sealed : ENCRYPTED_PREFIX + sealed;
 }
 
 function open(value: string): string {
-  return value.startsWith(ENCRYPTED_PREFIX) ? decrypt(value.slice(ENCRYPTED_PREFIX.length)) : value;
+  return isEncrypted(value) ? decrypt(value) : value;
 }
 
 function asObject(stored: unknown): Record<string, unknown> | null {
@@ -64,7 +67,22 @@ export function isSealed(stored: unknown): boolean {
   if (!obj) return true;
   return SECRET_FIELDS.every((key) => {
     const value = obj[key];
-    return typeof value !== "string" || value.startsWith(ENCRYPTED_PREFIX);
+    return typeof value !== "string" || isEncrypted(value);
+  });
+}
+
+/**
+ * True when every token in the stored value is encrypted with the key that
+ * encrypts now (or there is none): the newest kid of TOKEN_ENCRYPTION_KEYS, or
+ * v1 when that is not set.
+ */
+export function usesCurrentKey(stored: unknown): boolean {
+  const obj = asObject(stored);
+  if (!obj) return true;
+  const current = currentKeyId();
+  return SECRET_FIELDS.every((key) => {
+    const value = obj[key];
+    return typeof value !== "string" || (isEncrypted(value) && keyIdOf(value) === current);
   });
 }
 

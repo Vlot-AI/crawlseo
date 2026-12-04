@@ -5,11 +5,15 @@
  * Rows written before tokens were encrypted keep working and are encrypted at
  * their next token refresh; this does it for every row at once. It also
  * clears the plain-text token copies on Google Account rows when the user's
- * googleTokens holds a refresh token. Safe to run again: encrypted rows are
- * left alone. Prints counts only, never a token.
+ * googleTokens holds a refresh token. With TOKEN_ENCRYPTION_KEYS set it also
+ * re-encrypts tokens sealed with an older key (NEXTAUTH_SECRET, or an older
+ * kid) with the newest kid, so the old key can be dropped afterwards. Safe to
+ * run again: rows on the current key are left alone. Prints counts only, never
+ * a token.
  *
- * Needs DATABASE_URL and the same NEXTAUTH_SECRET (or AUTH_SECRET) as the app,
- * from the environment or from a .env file in the working directory.
+ * Needs DATABASE_URL and the same NEXTAUTH_SECRET (or AUTH_SECRET) and
+ * TOKEN_ENCRYPTION_KEYS as the app, from the environment or from a .env file
+ * in the working directory.
  *
  * Usage:
  *   npx tsx scripts/encrypt-google-tokens.ts          # dry run: print counts only
