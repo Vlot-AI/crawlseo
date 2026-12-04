@@ -22,9 +22,11 @@ import { toegestaneScopes, vlotApi } from "./api";
 import { vlotCrawlBeleid } from "./beleid";
 import { reserveer } from "./budget";
 import { controleer, samenvoegen, volgendeReset, type Instellingen } from "./instellingen";
-import { periodes, verandering } from "./rapport";
+import { periodes, status, verandering } from "./rapport";
 import { registerVlot } from "./index";
-import { binnenCrawlUren } from "./planning";
+import { binnenCrawlUren, crawlPlanning } from "./planning";
+import { firstRunOffsetMs } from "@/lib/jobs/scheduler";
+import { DAY } from "@/lib/jobs/config";
 
 
 const TOKEN = "t".repeat(40);
@@ -200,6 +202,50 @@ describe("rapport", () => {
     await db.vlotWebsite.update({ where: { id: "bakker-a" }, data: { gscLaatsteFout: null, gscFoutCode: null, gscFout: null } });
   });
 
+  it("tokens die niet meer te ontsleutelen zijn (ander NEXTAUTH_SECRET): opnieuw toestemming, geen 500", async () => {
+    // De tokens van bakker-a zijn versleuteld met het geheim uit beforeAll.
+    const geheim = process.env.NEXTAUTH_SECRET;
+    process.env.NEXTAUTH_SECRET = "b".repeat(32);
+    try {
+      expect((await status(db, "bakker-a"))?.status).toBe("opnieuw-toestemming");
+      const los = await api("GET", "websites/bakker-a");
+      expect(los.status).toBe(200);
+      expect((await los.json()).status).toBe("opnieuw-toestemming");
+      const r = await api("GET", "websites/bakker-a/rapport");
+      expect(r.status).toBe(200);
+      expect((await r.json()).status).toBe("opnieuw-toestemming");
+      const aanmelden = await api("PUT", "websites/bakker-a", { klantId: "klant-a", domein: "bakkera.nl", naam: "bakker-a" });
+      expect(aanmelden.status).toBe(200);
+      expect((await aanmelden.json()).status).toBe("opnieuw-toestemming");
+    } finally {
+      process.env.NEXTAUTH_SECRET = geheim;
+    }
+    expect((await status(db, "bakker-a"))?.status).toBe("ok");
+  });
+
+  it("vorige periode met meer dan 1000 zoekopdrachten: een stijger is niet ten onrechte 'nieuw'", async () => {
+    expect((await api("PUT", "websites/groot-c", { klantId: "klant-c", domein: "grootc.nl", naam: "groot-c" })).status).toBe(200);
+    const w = await db.vlotWebsite.findUniqueOrThrow({ where: { id: "groot-c" } });
+    try {
+      // Vorige periode (2026-09-26 t/m 2026-10-23): 1001 zoekopdrachten met een klik, en "stijger" zonder klikken.
+      await db.keyword.createMany({
+        data: Array.from({ length: 1001 }, (_, i) => ({
+          siteId: w.siteId, query: `zoekwoord ${i}`, date: dag("2026-10-10"), position: 10, impressions: 10, clicks: 1, ctr: 0.1,
+        })),
+      });
+      await zoekwoord(w.siteId, "stijger", "2026-10-10", 30, 5, 0);
+      // Huidige periode (2026-10-24 t/m 2026-11-20): "stijger" heeft nu klikken.
+      await zoekwoord(w.siteId, "stijger", "2026-11-20", 9, 20, 3);
+      const r = await (await api("GET", "websites/groot-c/rapport")).json();
+      expect(r.zoekopdrachten).toHaveLength(1);
+      expect(r.zoekopdrachten[0]).toMatchObject({ zoekopdracht: "stijger", positie: 9, vorigePositie: 30, vorige: { vertoningen: 5, klikken: 0, ctr: 0 } });
+      expect(r.zoekopdrachten[0].verandering?.tekst).toBe("21 plaatsen gestegen");
+    } finally {
+      // Gebruiker weg = site, website en zoekwoorden weg; de tests hierna rekenen met drie websites.
+      await db.user.delete({ where: { id: w.userId } });
+    }
+  });
+
   it("het rapport opvragen start geen sync of crawl", async () => {
     const voor = await db.job.count();
     await api("GET", "websites/bakker-a/rapport");
@@ -314,5 +360,81 @@ describe("planning", () => {
     await api("PUT", "klanten/klant-a", { gscSyncUren: 6 });
     await runScheduler(db, { config: { ...scheduleConfig({}), enabled: true }, force: true });
     expect(await db.job.count({ where: { type: "gsc-sync" } })).toBe(1);
+  });
+});
+
+describe("crawlplanning voor sites die niet van Vlot zijn", () => {
+  // Een eigen site in het CrawlSEO-dashboard (bijvoorbeeld van een Vlot-medewerker): de ingebouwde regel.
+  type Site = { id: string; userId: string; createdAt: Date; gscProperty: string | null; bingSite: string | null };
+  let eigen: Site;
+  const nu = new Date("2026-12-04T03:00:00Z");
+  const geleden = (dagen: number) => new Date(nu.getTime() - dagen * DAY);
+  const isDue = (site: Site, ctx: { now?: Date; lastQueuedAt: Date | null; firstSeenAt?: Date }) =>
+    crawlPlanning(db).isDue!(site, { now: ctx.now ?? nu, lastQueuedAt: ctx.lastQueuedAt, firstSeenAt: ctx.firstSeenAt ?? geleden(60) });
+  const schema = (crawlScheduleDays: number | null) =>
+    db.userSettings.upsert({ where: { userId: eigen.userId }, create: { userId: eigen.userId, crawlScheduleDays }, update: { crawlScheduleDays } });
+
+  beforeAll(async () => {
+    const user = await db.user.create({ data: { email: "medewerker@vlot.invalid" } });
+    const site = await db.site.create({ data: { userId: user.id, domain: "eigen-site.nl" } });
+    eigen = { id: site.id, userId: user.id, createdAt: new Date("2026-09-01T00:00:00Z"), gscProperty: null, bingSite: null };
+  });
+  afterAll(async () => {
+    await db.user.delete({ where: { id: eigen.userId } });
+  });
+
+  it("crawlschema 0 = uit: niet ingepland", async () => {
+    await schema(0);
+    expect(await isDue(eigen, { lastQueuedAt: geleden(30) })).toBe(false);
+    expect(await isDue(eigen, { lastQueuedAt: null })).toBe(false);
+  });
+
+  it("crawlschema 3 dagen: na 3 dagen ingepland", async () => {
+    await schema(3);
+    expect(await isDue(eigen, { lastQueuedAt: geleden(3) })).toBe(true);
+    expect(await isDue(eigen, { lastQueuedAt: geleden(2) })).toBe(false);
+  });
+
+  it("geen eigen instelling: het interval van de server", async () => {
+    await schema(null);
+    const standaard = scheduleConfig().crawlMs;
+    expect(await isDue(eigen, { lastQueuedAt: new Date(nu.getTime() - standaard) })).toBe(true);
+    expect(await isDue(eigen, { lastQueuedAt: new Date(nu.getTime() - standaard / 2) })).toBe(false);
+  });
+
+  it("de eerste crawl wordt gespreid, en niet eerder dan een interval na de vorige crawl", async () => {
+    await schema(3);
+    const interval = 3 * DAY;
+    const gezien = new Date("2026-12-01T00:00:00Z");
+    const wanneer = gezien.getTime() + firstRunOffsetMs(eigen.id, CRAWL_JOB, interval);
+    expect(await isDue(eigen, { now: new Date(wanneer - 60_000), lastQueuedAt: null, firstSeenAt: gezien })).toBe(false);
+    expect(await isDue(eigen, { now: new Date(wanneer), lastQueuedAt: null, firstSeenAt: gezien })).toBe(true);
+    // Een crawl van vóór de wachtrij telt mee: de volgende pas een interval later.
+    const crawl = await db.crawl.create({ data: { siteId: eigen.id, status: "COMPLETED", startedAt: new Date(wanneer) } });
+    expect(await isDue(eigen, { now: new Date(wanneer), lastQueuedAt: null, firstSeenAt: gezien })).toBe(false);
+    expect(await isDue(eigen, { now: new Date(wanneer + interval), lastQueuedAt: null, firstSeenAt: gezien })).toBe(true);
+    await db.crawl.delete({ where: { id: crawl.id } });
+  });
+
+  it("Vlot-sites blijven overgeslagen", async () => {
+    const vlot = await db.site.findUniqueOrThrow({ where: { id: await siteVan("schilder-b") } });
+    expect(await isDue({ ...vlot, createdAt: eigen.createdAt }, { lastQueuedAt: geleden(365) })).toBe(false);
+    expect(await isDue({ ...vlot, createdAt: eigen.createdAt }, { lastQueuedAt: null })).toBe(false);
+  });
+
+  it("in een planningsronde: uit blijft uit, 3 dagen wordt ingepland", async () => {
+    const config = { ...scheduleConfig({}), enabled: true };
+    const crawls = () => db.job.count({ where: { siteId: eigen.id, type: CRAWL_JOB } });
+    await db.job.deleteMany({ where: { siteId: eigen.id } });
+    await db.job.create({
+      data: { siteId: eigen.id, type: CRAWL_JOB, status: "SUCCEEDED", source: "schedule", maxAttempts: 1, createdAt: geleden(4), finishedAt: geleden(4) },
+    });
+    await schema(0);
+    await runScheduler(db, { now: nu, config, force: true });
+    expect(await crawls()).toBe(1);
+    await schema(3);
+    await runScheduler(db, { now: nu, config, force: true });
+    expect(await crawls()).toBe(2);
+    await db.job.deleteMany({ where: { siteId: eigen.id } });
   });
 });
