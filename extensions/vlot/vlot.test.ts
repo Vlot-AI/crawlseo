@@ -507,4 +507,20 @@ describe("website afmelden", () => {
     expect((await r.json()).status).toBe("niet-gekoppeld");
     expect((await api("DELETE", "websites/stopt-d")).status).toBe(200);
   });
+
+  it("twee gelijktijdige aanvragen: de tweede krijgt 404, ook als de site al weg is na het lezen van de website", async () => {
+    expect((await api("PUT", "websites/tegelijk-f", { klantId: "klant-f", domein: "tegelijkf.nl", naam: "tegelijk-f" })).status).toBe(200);
+    const rij = await db.vlotWebsite.findUniqueOrThrow({ where: { id: "tegelijk-f" } });
+    // Aanvraag 2 heeft de website al gelezen; aanvraag 1 verwijdert hem daarna.
+    const websites = new Proxy(db.vlotWebsite, {
+      get: (doel, naam) => (naam === "findUnique" ? async () => rij : (doel as unknown as Record<PropertyKey, unknown>)[naam]),
+    });
+    const tweede = new Proxy(db, { get: (doel, naam) => (naam === "vlotWebsite" ? websites : (doel as unknown as Record<PropertyKey, unknown>)[naam]) });
+    expect((await api("DELETE", "websites/tegelijk-f")).status).toBe(200);
+    const r = await vlotApi(
+      tweede,
+      new Request("http://crawlseo.test/api/vlot/websites/tegelijk-f", { method: "DELETE", headers: { Authorization: `Bearer ${TOKEN}` } })
+    );
+    expect(r.status).toBe(404);
+  });
 });

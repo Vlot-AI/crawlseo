@@ -81,7 +81,9 @@ function id(s: string | undefined, wat: string): string {
 async function website(db: Db, websiteId: string) {
   const w = await db.vlotWebsite.findUnique({ where: { id: websiteId } });
   if (!w) throw new ApiError(404, "Website niet gevonden");
-  const site = await db.site.findUniqueOrThrow({ where: { id: w.siteId }, select: { id: true, userId: true, domain: true, gscProperty: true } });
+  // De site kan net weg zijn (een gelijktijdige afmelding): dan ook 404, geen 500.
+  const site = await db.site.findUnique({ where: { id: w.siteId }, select: { id: true, userId: true, domain: true, gscProperty: true } });
+  if (!site) throw new ApiError(404, "Website niet gevonden");
   return { w, site };
 }
 
