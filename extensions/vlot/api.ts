@@ -2,6 +2,7 @@ import { timingSafeEqual } from "crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import * as read from "@/lib/api-v1/handlers";
 import { ApiError } from "@/lib/api-v1/params";
+import { ACTIVE_CRAWL_STATUSES, stopCrawls } from "@/lib/crawler/lifecycle";
 import { sealGoogleTokens } from "@/lib/google/token-store";
 import { GSC_SYNC_JOB } from "@/lib/jobs/handlers";
 import { requestSiteJob } from "@/lib/jobs/site-jobs";
@@ -18,6 +19,7 @@ import { paginasVoor, rapport, status } from "./rapport";
  *
  * PUT    /api/vlot/websites/{id}                  { klantId, domein, naam }  aanmelden of bijwerken
  * GET    /api/vlot/websites/{id}                  status van de koppeling
+ * DELETE /api/vlot/websites/{id}                  afmelden: website, alle gegevens en Google-tokens weg
  * PUT    /api/vlot/websites/{id}/google           { tokens, property }      Search Console koppelen (alleen-lezen, of na automatisch toevoegen)
  * DELETE /api/vlot/websites/{id}/google           koppeling verwijderen
  * GET    /api/vlot/websites/{id}/rapport          zoekopdrachten, laatste 28 dagen tegen de 28 ervoor
@@ -153,6 +155,29 @@ async function ontkoppelGoogle(db: Db, websiteId: string) {
   return { ...(await status(db, websiteId)), site: undefined };
 }
 
+/**
+ * Website afmelden. Eerst de wachtende en lopende jobs van de site stoppen (een worker houdt dan
+ * bij zijn volgende heartbeat op) en de crawls afbreken die in dit proces lopen; dan de gebruiker
+ * verwijderen. Via onDelete: Cascade gaan de site, VlotWebsite, crawls, zoekwoorden, pagina's,
+ * VlotZoekPagina, jobs en de Google-tokens (op de gebruiker) mee. Google wordt niet gevraagd de
+ * toestemming in te trekken: de tokens komen van het portaal. Klantinstellingen en het
+ * crawlverbruik van de klant blijven staan.
+ */
+async function verwijderWebsite(db: Db, websiteId: string) {
+  const { w, site } = await website(db, websiteId);
+  const reden = "Gestopt: de website is afgemeld";
+  await db.job.updateMany({
+    where: { siteId: site.id, status: { in: ["QUEUED", "RUNNING"] } },
+    data: { status: "FAILED", activeKey: null, finishedAt: new Date(), heartbeatAt: null, lastError: reden },
+  });
+  const actief = await db.crawl.findMany({ where: { siteId: site.id, status: { in: ACTIVE_CRAWL_STATUSES } }, select: { id: true } });
+  stopCrawls(actief.map((c) => c.id), reden);
+  // deleteMany: een tweede, gelijktijdige aanvraag krijgt 404 in plaats van een fout.
+  const { count } = await db.user.deleteMany({ where: { id: w.userId } });
+  if (count === 0) throw new ApiError(404, "Website niet gevonden");
+  return { id: websiteId, verwijderd: true };
+}
+
 async function techniek(db: Db, websiteId: string) {
   const { site } = await website(db, websiteId);
   const leesSite = { id: site.id, domain: site.domain, gscProperty: site.gscProperty };
@@ -217,6 +242,7 @@ export async function vlotApi(db: Db, req: Request): Promise<Response> {
         if (!s) throw new ApiError(404, "Website niet gevonden");
         return json({ ...s, site: undefined });
       }
+      if (pad.length === 2 && m === "DELETE") return json(await verwijderWebsite(db, w));
       if (pad.length === 3) {
         if (onderdeel === "google" && m === "PUT") return json(await koppelGoogle(db, w, await body(req)));
         if (onderdeel === "google" && m === "DELETE") return json(await ontkoppelGoogle(db, w));

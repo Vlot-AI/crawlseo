@@ -137,4 +137,18 @@ assert.equal(t.status, 200);
 assert.ok(Array.isArray(t.data.crawls.crawls) && Array.isArray(t.data.paginas.pages) && Array.isArray(t.data.kansen.feed));
 stap('techniek en verbeterkansen leesbaar');
 
+// 10. Website afmelden: alles van die website weg, de andere blijven
+const userB = sql(`SELECT "userId" FROM "VlotWebsite" WHERE id = 'schilder-b'`);
+assert.ok(Number(sql(`SELECT count(*) FROM "Job" WHERE "siteId" = '${B}' AND status = 'QUEUED'`)) > 0, 'er wacht nog een job');
+const weg = await api('DELETE', 'websites/schilder-b');
+assert.equal(weg.status, 200, JSON.stringify(weg.data));
+assert.equal((await api('GET', 'websites/schilder-b')).status, 404);
+assert.equal((await api('DELETE', 'websites/schilder-b')).status, 404);
+for (const [tabel, kolom, waarde] of [['User', 'id', userB], ['Site', 'id', B], ['VlotWebsite', 'id', 'schilder-b'], ['Keyword', '"siteId"', B], ['Job', '"siteId"', B]]) {
+  assert.equal(sql(`SELECT count(*) FROM "${tabel}" WHERE ${kolom} = '${waarde}'`), '0', `${tabel} van schilder-b`);
+}
+assert.deepEqual((await api('GET', 'klanten/klant-b')).data.websites, []);
+assert.equal((await api('GET', 'websites/bakker-a/rapport')).data.status, 'ok');
+stap('website afgemeld: gebruiker, site, zoekwoorden, jobs en Google-tokens weg; andere websites blijven');
+
 console.log('\nEnd-to-end in orde.');
