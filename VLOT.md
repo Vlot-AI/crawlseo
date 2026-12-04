@@ -35,6 +35,10 @@ Alles staat in `extensions/vlot/` (het uitbreidingspunt dat upstream voor forks 
   van de klant vasthoudt.
 - **Instellingen** (`VlotStandaard`, `VlotKlant`): Search Console-interval, crawls aan/uit, interval,
   pagina's per crawl, crawls per maand. Per keer uit de database gelezen: geen herstart nodig.
+- **Afmelden**: `DELETE /api/vlot/websites/{id}` stopt de wachtende en lopende jobs van de website
+  en verwijdert de gebruiker; site, crawls, zoekwoorden, pagina's, `VlotZoekPagina` en de
+  Google-tokens gaan mee (cascade). De instellingen en het crawlverbruik van de klant blijven.
+  Onbekende website: 404.
 
 ## Planners
 

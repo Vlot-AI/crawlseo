@@ -27,6 +27,8 @@ import { registerVlot } from "./index";
 import { binnenCrawlUren, crawlPlanning } from "./planning";
 import { firstRunOffsetMs } from "@/lib/jobs/scheduler";
 import { DAY } from "@/lib/jobs/config";
+import { trackRunningCrawl } from "@/lib/crawler/lifecycle";
+import { heartbeatJobs } from "@/lib/jobs/queue";
 
 
 const TOKEN = "t".repeat(40);
@@ -436,5 +438,89 @@ describe("crawlplanning voor sites die niet van Vlot zijn", () => {
     await runScheduler(db, { now: nu, config, force: true });
     expect(await crawls()).toBe(2);
     await db.job.deleteMany({ where: { siteId: eigen.id } });
+  });
+});
+
+describe("website afmelden", () => {
+  const leesRechten = "https://www.googleapis.com/auth/webmasters.readonly";
+
+  it("gebruiker, site, alle gegevens en Google-tokens weg; lopende crawl gestopt", async () => {
+    const websitesVoor = await db.vlotWebsite.count();
+    expect((await api("PUT", "websites/stopt-d", { klantId: "klant-d", domein: "stoptd.nl", naam: "stopt-d" })).status).toBe(200);
+    const koppel = await api("PUT", "websites/stopt-d/google", {
+      property: "sc-domain:stoptd.nl",
+      tokens: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3600_000, scope: leesRechten },
+    });
+    expect(koppel.status).toBe(200);
+    const w = await db.vlotWebsite.findUniqueOrThrow({ where: { id: "stopt-d" } });
+    expect((await db.user.findUniqueOrThrow({ where: { id: w.userId } })).googleTokens).not.toBeNull();
+    await zoekwoord(w.siteId, "stoppen", "2026-11-20", 4, 10, 1);
+    await db.vlotZoekPagina.create({
+      data: { siteId: w.siteId, query: "stoppen", page: "https://stoptd.nl/", clicks: 1, impressions: 10, ctr: 0.1, position: 4, startDate: "2026-10-31", endDate: "2026-11-27" },
+    });
+    // Een crawl die in dit proces loopt, met zijn job; de sync van het koppelen wacht nog.
+    const crawl = await db.crawl.create({ data: { siteId: w.siteId, status: "RUNNING", startedAt: new Date() } });
+    const job = await db.job.create({
+      data: { siteId: w.siteId, type: CRAWL_JOB, status: "RUNNING", source: "manual", maxAttempts: 1, activeKey: `${CRAWL_JOB}:${w.siteId}`, crawlId: crawl.id, lockedBy: "dit-proces" },
+    });
+    const loopt = new AbortController();
+    const vergeet = trackRunningCrawl(crawl.id, loopt);
+    expect(await db.job.count({ where: { siteId: w.siteId, status: "QUEUED" } })).toBe(1);
+
+    const r = await api("DELETE", "websites/stopt-d");
+    vergeet();
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ id: "stopt-d", verwijderd: true });
+    expect(loopt.signal.aborted).toBe(true);
+    // Het proces dat de job draaide, houdt hem niet meer vast en stopt bij de volgende heartbeat.
+    expect((await heartbeatJobs(db, { workerId: "dit-proces", jobIds: [job.id] })).size).toBe(0);
+
+    expect(await db.user.count({ where: { id: w.userId } })).toBe(0);
+    expect(await db.site.count({ where: { id: w.siteId } })).toBe(0);
+    expect(await db.vlotWebsite.count({ where: { id: "stopt-d" } })).toBe(0);
+    for (const n of await Promise.all([
+      db.keyword.count({ where: { siteId: w.siteId } }),
+      db.vlotZoekPagina.count({ where: { siteId: w.siteId } }),
+      db.job.count({ where: { siteId: w.siteId } }),
+      db.crawl.count({ where: { siteId: w.siteId } }),
+    ])) {
+      expect(n).toBe(0);
+    }
+    expect((await api("GET", "websites/stopt-d")).status).toBe(404);
+    expect((await (await api("GET", "klanten/klant-d")).json()).websites).toEqual([]);
+    // De andere websites blijven, met hun gegevens.
+    expect(await db.vlotWebsite.count()).toBe(websitesVoor);
+    expect((await (await api("GET", "websites/bakker-a/rapport")).json()).status).toBe("ok");
+  });
+
+  it("onbekende of al afgemelde website: 404; ongeldige id: 400", async () => {
+    expect((await api("DELETE", "websites/bestaat-niet")).status).toBe(404);
+    expect((await api("DELETE", "websites/stopt-d")).status).toBe(404);
+    expect((await api("DELETE", `websites/${encodeURIComponent("../klanten/klant-a")}`)).status).toBe(400);
+    expect((await api("DELETE", "websites/bakker-a", undefined, "fout".repeat(10))).status).toBe(404);
+    expect(await db.vlotWebsite.count({ where: { id: "bakker-a" } })).toBe(1);
+  });
+
+  it("daarna opnieuw aanmelden begint leeg", async () => {
+    const r = await api("PUT", "websites/stopt-d", { klantId: "klant-d", domein: "stoptd.nl", naam: "stopt-d" });
+    expect(r.status).toBe(200);
+    expect((await r.json()).status).toBe("niet-gekoppeld");
+    expect((await api("DELETE", "websites/stopt-d")).status).toBe(200);
+  });
+
+  it("twee gelijktijdige aanvragen: de tweede krijgt 404, ook als de site al weg is na het lezen van de website", async () => {
+    expect((await api("PUT", "websites/tegelijk-f", { klantId: "klant-f", domein: "tegelijkf.nl", naam: "tegelijk-f" })).status).toBe(200);
+    const rij = await db.vlotWebsite.findUniqueOrThrow({ where: { id: "tegelijk-f" } });
+    // Aanvraag 2 heeft de website al gelezen; aanvraag 1 verwijdert hem daarna.
+    const websites = new Proxy(db.vlotWebsite, {
+      get: (doel, naam) => (naam === "findUnique" ? async () => rij : (doel as unknown as Record<PropertyKey, unknown>)[naam]),
+    });
+    const tweede = new Proxy(db, { get: (doel, naam) => (naam === "vlotWebsite" ? websites : (doel as unknown as Record<PropertyKey, unknown>)[naam]) });
+    expect((await api("DELETE", "websites/tegelijk-f")).status).toBe(200);
+    const r = await vlotApi(
+      tweede,
+      new Request("http://crawlseo.test/api/vlot/websites/tegelijk-f", { method: "DELETE", headers: { Authorization: `Bearer ${TOKEN}` } })
+    );
+    expect(r.status).toBe(404);
   });
 });
