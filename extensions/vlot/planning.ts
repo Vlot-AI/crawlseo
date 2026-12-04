@@ -3,7 +3,7 @@ import { CRAWL_JOB, GSC_SYNC_JOB } from "@/lib/jobs/handlers";
 import { DAY, scheduleConfig } from "@/lib/jobs/config";
 
 const HOUR = 60 * 60_000;
-import { type CustomSchedule, type DueRule, type SchedulerTask, slackMs } from "@/lib/jobs/scheduler";
+import { type CustomSchedule, type DueRule, firstRunOffsetMs, type SchedulerTask, slackMs } from "@/lib/jobs/scheduler";
 import { vraagCrawl } from "./beleid";
 import { instellingenVan } from "./instellingen";
 
@@ -13,7 +13,8 @@ import { instellingenVan } from "./instellingen";
  * - Crawls: de ingebouwde crawlplanning slaat Vlot-sites over (die zou het
  *   paginalimiet van de klant niet kennen). Een eigen planningstaak vraagt ze
  *   aan met het aantal pagina's van de klant, via het crawlbeleid.
- * Andere sites houden de gewone planning (SCHEDULE_*).
+ * Andere sites houden de gewone planning: SCHEDULE_* en het crawlschema dat
+ *   de gebruiker zelf kiest in Instellingen > Schedule.
  *
  * Alle procesen (app, worker, Vercel-cron) delen één planningsronde per 10
  * minuten (takePass in lib/jobs/scheduler.ts), en per site en jobtype kan er
@@ -40,11 +41,29 @@ export function gscPlanning(db: Db): CustomSchedule {
   return { type: GSC_SYNC_JOB, isDue };
 }
 
-/** De ingebouwde crawlplanning, maar nooit voor Vlot-sites. */
+/**
+ * De ingebouwde crawlplanning, maar nooit voor Vlot-sites. Een geregistreerde planning vervangt
+ * de ingebouwde helemaal, dus voor andere sites staat hier dezelfde regel als in
+ * lib/jobs/scheduler.ts: het interval uit Instellingen > Schedule (UserSettings.crawlScheduleDays:
+ * null = SCHEDULE_CRAWL_DAYS, 0 = uit) en een gespreide eerste crawl.
+ */
 export function crawlPlanning(db: Db): CustomSchedule {
-  const isDue: DueRule = async (site, { now, lastQueuedAt }) => {
+  const isDue: DueRule = async (site, { now, lastQueuedAt, firstSeenAt }) => {
     if (await db.vlotWebsite.findUnique({ where: { siteId: site.id }, select: { id: true } })) return false;
-    return opTijd(scheduleConfig().crawlMs, lastQueuedAt, now);
+    // Uit op de server: geen gebruikersinstelling zet het weer aan.
+    const serverMs = scheduleConfig().crawlMs;
+    if (serverMs <= 0) return false;
+    const instelling = await db.userSettings.findUnique({ where: { userId: site.userId }, select: { crawlScheduleDays: true } });
+    const dagen = instelling?.crawlScheduleDays;
+    const intervalMs = dagen === null || dagen === undefined || !Number.isFinite(dagen) || dagen < 0 ? serverMs : dagen * DAY;
+    if (intervalMs <= 0) return false;
+    if (lastQueuedAt) return opTijd(intervalMs, lastQueuedAt, now);
+    // Eerste geplande crawl: op een vaste plek in het eerste interval, en niet eerder dan een
+    // interval na de laatste crawl van vóór de wachtrij.
+    let wanneer = Math.max(firstSeenAt.getTime(), site.createdAt.getTime()) + firstRunOffsetMs(site.id, CRAWL_JOB, intervalMs);
+    const vorige = await db.crawl.aggregate({ where: { siteId: site.id }, _max: { startedAt: true } });
+    if (vorige._max.startedAt) wanneer = Math.max(wanneer, vorige._max.startedAt.getTime() + intervalMs - slackMs(intervalMs));
+    return now.getTime() >= wanneer;
   };
   return { type: CRAWL_JOB, isDue };
 }

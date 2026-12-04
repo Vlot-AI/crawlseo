@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import * as read from "@/lib/api-v1/handlers";
 import { openGoogleTokens } from "@/lib/google/token-store";
+import { getTopKeywords } from "@/lib/seo-metrics";
 import { PERIODE_DAGEN } from "./gsc";
 
 /*
@@ -49,10 +50,19 @@ export async function status(db: Db, websiteId: string) {
     db.site.findUnique({ where: { id: w.siteId }, select: { id: true, domain: true, gscProperty: true } }),
     db.user.findUnique({ where: { id: w.userId }, select: { googleTokens: true } }),
   ]);
-  const tokens = openGoogleTokens(user?.googleTokens);
+  // Niet te ontsleutelen (NEXTAUTH_SECRET gewijzigd): opnieuw koppelen, net als getAccessToken (REAUTH_REQUIRED).
+  let tokens: ReturnType<typeof openGoogleTokens> = null;
+  let onleesbaar = false;
+  try {
+    tokens = openGoogleTokens(user?.googleTokens);
+  } catch {
+    onleesbaar = true;
+  }
   const foutIsNieuwer = Boolean(w.gscLaatsteFout && (!w.gscLaatstGelukt || w.gscLaatsteFout > w.gscLaatstGelukt));
   let s: Status;
-  if (!site?.gscProperty || !tokens?.refreshToken) s = "niet-gekoppeld";
+  if (!site?.gscProperty) s = "niet-gekoppeld";
+  else if (onleesbaar) s = "opnieuw-toestemming";
+  else if (!tokens?.refreshToken) s = "niet-gekoppeld";
   else if (foutIsNieuwer && w.gscFoutCode === "REAUTH_REQUIRED") s = "opnieuw-toestemming";
   else if (!w.gscLaatstGelukt) s = foutIsNieuwer ? "fout" : "wacht-op-eerste-sync";
   else s = foutIsNieuwer ? "fout" : "ok";
@@ -80,8 +90,12 @@ export async function rapport(db: Db, websiteId: string, limiet = 500) {
   const p = periodes(dag(laatste.date));
   const params = (r: { startDate: string; endDate: string }, n: number) =>
     new URLSearchParams({ startDate: r.startDate, endDate: r.endDate, limit: String(n) });
-  const [nu, vorig] = await Promise.all([read.keywords(site, params(p.nu, limiet)), read.keywords(site, params(p.vorige, 1000))]);
-  const vorige = new Map(vorig.keywords.map((k) => [k.query, k]));
+  const nu = await read.keywords(site, params(p.nu, limiet));
+  // De vorige periode voor precies deze zoekopdrachten, niet de top van toen: een zoekopdracht
+  // die toen buiten de top viel (bijvoorbeeld 0 klikken), is anders ten onrechte "nieuw".
+  const zoekwoorden = nu.keywords.map((k) => k.query);
+  const vorig = zoekwoorden.length ? await getTopKeywords(site.id, p.vorige, zoekwoorden.length, zoekwoorden) : [];
+  const vorige = new Map(vorig.map((k) => [k.query, k]));
   const zoekopdrachten = nu.keywords
     .filter((k) => k.impressions > 0)
     .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks)

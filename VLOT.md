@@ -48,7 +48,9 @@ en per site en jobtype kan maar één job wachten of lopen (`Job.activeKey`, uni
 wordt dus één keer uitgevoerd, ook met meerdere processen.
 
 Voor Vlot-sites slaat de ingebouwde crawlplanning ze over (`crawlPlanning`); de taak `vlot-crawls`
-vraagt geplande crawls aan met het aantal pagina's van de klant, via hetzelfde crawlbeleid. De
+vraagt geplande crawls aan met het aantal pagina's van de klant, via hetzelfde crawlbeleid. Andere
+sites volgen in `crawlPlanning` dezelfde regel als de ingebouwde planning: het crawlschema uit
+Instellingen > Schedule (0 = uit) en een gespreide eerste crawl. De
 Search Console-planning gebruikt het interval van de klant (`gscPlanning`, 0 = uit). Er is geen
 andere interne planner die een crawl kan starten zonder het beleid.
 
