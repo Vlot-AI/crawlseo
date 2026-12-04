@@ -1,8 +1,9 @@
+import { randomBytes } from "crypto";
 import type { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDb, type TestDb } from "@/lib/testing/pglite";
 import { encryptStoredGoogleTokens, reportLines } from "./encrypt-stored-tokens";
-import { isSealed, openGoogleTokens, sealGoogleTokens } from "./token-store";
+import { isSealed, openGoogleTokens, sealGoogleTokens, usesCurrentKey } from "./token-store";
 
 // The migration behind scripts/encrypt-google-tokens.ts, on PGlite.
 
@@ -51,6 +52,8 @@ describe("encryptStoredGoogleTokens", () => {
       accountsCleared: 1,
       accountsKept: 1,
       unreadableUsers: 0,
+      keyId: null,
+      olderKeyUsers: 0,
       applied: false,
     });
     expect(isSealed(await tokensOf("legacy"))).toBe(false);
@@ -102,9 +105,79 @@ describe("report", () => {
       accountsCleared: 1,
       accountsKept: 1,
       unreadableUsers: 0,
+      keyId: null,
+      olderKeyUsers: 0,
       applied: false,
     });
     expect(lines[0]).toMatch(/^Dry run, nothing written/);
     expect(lines).toContain("  plain text, would be encrypted: 1");
+    expect(lines.join("\n")).not.toMatch(/older key/);
+  });
+
+  it("names the key it re-encrypts with, not the key itself", () => {
+    const lines = reportLines({
+      users: 3,
+      plainUsers: 0,
+      accountsWithTokens: 0,
+      accountsCleared: 0,
+      accountsKept: 0,
+      unreadableUsers: 0,
+      keyId: "k2",
+      olderKeyUsers: 2,
+      applied: true,
+    });
+    expect(lines).toContain('  encrypted with an older key, re-encrypted with key "k2": 2');
+  });
+});
+
+describe("re-encrypting with TOKEN_ENCRYPTION_KEYS", () => {
+  const k1 = `k1:${randomBytes(32).toString("hex")}`;
+  const k2 = `k2:${randomBytes(32).toString("hex")}`;
+  const ids = ["v1-user", "k1-user"];
+
+  afterAll(async () => {
+    delete process.env.TOKEN_ENCRYPTION_KEYS;
+    await db.user.deleteMany({ where: { id: { in: ids } } });
+  });
+
+  it("moves v1 and older kids to the newest kid; a second run changes nothing", async () => {
+    delete process.env.TOKEN_ENCRYPTION_KEYS;
+    await db.user.create({ data: { id: "v1-user", email: "v1@quilltab.app", googleTokens: sealGoogleTokens({ accessToken: "ya29.v1", refreshToken: "1//v1" }) } });
+    process.env.TOKEN_ENCRYPTION_KEYS = k1;
+    await db.user.create({ data: { id: "k1-user", email: "k1@quilltab.app", googleTokens: sealGoogleTokens({ accessToken: "ya29.k1", refreshToken: "1//k1" }) } });
+    process.env.TOKEN_ENCRYPTION_KEYS = `${k1},${k2}`;
+
+    const dry = await encryptStoredGoogleTokens(db, { apply: false });
+    // legacy and sealed (from the first describe) are v1 too.
+    expect(dry).toMatchObject({ keyId: "k2", olderKeyUsers: 4, plainUsers: 0, unreadableUsers: 0, applied: false });
+    expect(usesCurrentKey(await tokensOf("k1-user"))).toBe(false);
+
+    const applied = await encryptStoredGoogleTokens(db, { apply: true });
+    expect(applied).toMatchObject({ keyId: "k2", olderKeyUsers: 4, applied: true });
+    for (const id of ids) {
+      const stored = (await tokensOf(id)) as Record<string, string>;
+      expect(stored.refreshToken.startsWith("enc:v2:k2:")).toBe(true);
+      expect(usesCurrentKey(stored)).toBe(true);
+    }
+
+    // k1 and NEXTAUTH_SECRET are no longer needed for these rows.
+    process.env.TOKEN_ENCRYPTION_KEYS = k2;
+    const secret = process.env.NEXTAUTH_SECRET;
+    process.env.NEXTAUTH_SECRET = "another-secret";
+    try {
+      expect(openGoogleTokens(await tokensOf("v1-user"))).toMatchObject({ accessToken: "ya29.v1", refreshToken: "1//v1" });
+      expect(openGoogleTokens(await tokensOf("k1-user"))).toMatchObject({ accessToken: "ya29.k1", refreshToken: "1//k1" });
+      expect(await encryptStoredGoogleTokens(db, { apply: true })).toMatchObject({ olderKeyUsers: 0, plainUsers: 0, unreadableUsers: 0 });
+    } finally {
+      process.env.NEXTAUTH_SECRET = secret;
+    }
+  });
+
+  it("without TOKEN_ENCRYPTION_KEYS, v2 rows cannot be read and are left alone", async () => {
+    delete process.env.TOKEN_ENCRYPTION_KEYS;
+    const before = await tokensOf("k1-user");
+    const report = await encryptStoredGoogleTokens(db, { apply: true });
+    expect(report).toMatchObject({ keyId: null, olderKeyUsers: 0, unreadableUsers: ids.length + 2 });
+    expect(await tokensOf("k1-user")).toEqual(before);
   });
 });
