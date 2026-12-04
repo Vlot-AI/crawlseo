@@ -13,7 +13,9 @@ import { createCipheriv, createDecipheriv, randomBytes, createHash } from "crypt
  * TOKEN_ENCRYPTION_KEYS="<kid>:<key>,<kid>:<key>": each key is 32 random bytes
  * as 64 hex characters or as base64 (`openssl rand -hex 32`). The last entry
  * encrypts, every entry decrypts. To rotate: append a new entry, re-encrypt
- * (scripts/encrypt-google-tokens.ts), then drop the old entry.
+ * (scripts/encrypt-google-tokens.ts), then drop the old entry. That script
+ * only covers the Google tokens: API keys and webhook settings move to the new
+ * key when they are saved again, and become unreadable once their key is gone.
  *
  * Without TOKEN_ENCRYPTION_KEYS everything is written as v1, as before. v1
  * values stay readable for as long as NEXTAUTH_SECRET is unchanged.

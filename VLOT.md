@@ -90,8 +90,10 @@ Overstappen of roteren (stappen voor de beheerder, niet automatisch):
    (droog), met `--apply` worden de tokens met de nieuwste sleutel opnieuw versleuteld. Nodig:
    `DATABASE_URL`, `NEXTAUTH_SECRET` en `TOKEN_ENCRYPTION_KEYS` zoals de app ze heeft.
 3. Pas als het script geen tokens met een oudere sleutel meer telt: de oude sleutel uit de lijst
-   halen, of `NEXTAUTH_SECRET` wisselen. API-sleutels en webhookinstellingen in het dashboard zet het
-   script niet om; die gaan over bij de volgende keer opslaan.
+   halen, of `NEXTAUTH_SECRET` wisselen. Let op: API-sleutels en webhookinstellingen in het
+   dashboard zet het script niet om; die gaan pas over als ze opnieuw worden opgeslagen. Sla ze dus
+   eerst opnieuw op. Anders zijn ze na deze stap onleesbaar (een webhook stopt dan zonder melding)
+   en moeten ze opnieuw worden ingevoerd.
 
 ## Login van het CrawlSEO-dashboard
 
